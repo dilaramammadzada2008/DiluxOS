@@ -16,6 +16,15 @@
 
 > Kiber alətlərdən yalnız öz sistemlərində, CTF/laboratoriya mühitlərində və icazəli (in-scope) hədəflərdə istifadə et.
 
+## Yükləmə
+
+Hazır ISO: [Releases → Dilux OS 1.3](https://github.com/dilaramammadzada2008/DiluxOS/releases/tag/v1.3)
+
+ISO iki hissəyə bölünüb (`dilux-1.3.iso.part0` və `dilux-1.3.iso.part1`). Hər ikisini yüklə və birləşdir:
+
+- **Windows:** `copy /b dilux-1.3.iso.part0 + dilux-1.3.iso.part1 dilux-1.3.iso`
+- **Linux/macOS:** `cat dilux-1.3.iso.part0 dilux-1.3.iso.part1 > dilux-1.3.iso`
+
 ## Quruluş
 
 ```
