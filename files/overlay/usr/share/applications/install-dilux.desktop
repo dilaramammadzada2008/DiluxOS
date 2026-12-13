@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Dilux OS-u quraşdır
+Comment=Dilux OS-u kompüterin diskinə quraşdır
+Exec=sh -c "xhost +si:localuser:root >/dev/null 2>&1; sudo -E calamares -d > /tmp/calamares.log 2>&1"
+Icon=/usr/share/pixmaps/dilux-logo.png
+Terminal=false
+Type=Application
+Categories=System;

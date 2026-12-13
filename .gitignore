@@ -1,0 +1,18 @@
+# Yığım nəticələri
+*.iso
+*.iso.sha256
+*.log
+chroot/
+iso/
+files/isoextra/
+qt/
+xfer/
+
+# Build zamanı gen_branding.py tərəfindən yaradılan şəkillər
+files/overlay/usr/share/backgrounds/dilux/
+files/overlay/usr/share/pixmaps/dilux-*.png
+files/overlay/etc/calamares/branding/dilux/*.png
+files/overlay/usr/share/plymouth/themes/dilux/*.png
+
+__pycache__/
+*.pyc

@@ -1,0 +1,11 @@
+[Unit]
+Description=Dilux VM ekran duzelisi (VirtualBox/VMware)
+After=local-fs.target
+Before=gdm.service display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/dilux-vmfix
+
+[Install]
+WantedBy=multi-user.target

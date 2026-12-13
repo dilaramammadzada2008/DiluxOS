@@ -1,0 +1,51 @@
+# Dilux OS açılış animasiyası: fırlanan qradiyent halqa, parlayan D, ad və alt yazı
+Window.SetBackgroundTopColor(0.04, 0.04, 0.11);
+Window.SetBackgroundBottomColor(0.07, 0.05, 0.20);
+
+cx = Window.GetX() + Window.GetWidth() / 2;
+cy = Window.GetY() + Window.GetHeight() / 2 - 60;
+
+ring.image = Image("ring.png");
+ring.sprite = Sprite(ring.image);
+ring.sprite.SetPosition(cx - ring.image.GetWidth() / 2, cy - ring.image.GetHeight() / 2, 1);
+
+core.image = Image("center.png");
+core.sprite = Sprite(core.image);
+core.sprite.SetPosition(cx - core.image.GetWidth() / 2, cy - core.image.GetHeight() / 2, 2);
+
+title.image = Image("title.png");
+title.sprite = Sprite(title.image);
+title.sprite.SetPosition(cx - title.image.GetWidth() / 2, cy + ring.image.GetHeight() / 2 + 28, 2);
+
+sub.image = Image("subtitle.png");
+sub.sprite = Sprite(sub.image);
+sub.sprite.SetPosition(cx - sub.image.GetWidth() / 2, cy + ring.image.GetHeight() / 2 + 40 + title.image.GetHeight(), 2);
+
+global.tick = 0;
+
+fun refresh_callback() {
+  global.tick++;
+  ring.sprite.SetImage(ring.image.Rotate(global.tick / 20));
+  core.sprite.SetOpacity(0.7 + 0.3 * Math.Sin(global.tick / 12));
+}
+Plymouth.SetRefreshFunction(refresh_callback);
+
+# Şifrələnmiş disk üçün parol sorğusu
+fun display_password_callback(prompt, bullets) {
+  global.pw.image = Image.Text(prompt, 0.9, 0.9, 1);
+  global.pw.sprite = Sprite(global.pw.image);
+  global.pw.sprite.SetPosition(cx - global.pw.image.GetWidth() / 2, Window.GetY() + Window.GetHeight() * 0.82, 10);
+  stars = "";
+  for (i = 0; i < bullets; i++)
+    stars = stars + "*";
+  global.st.image = Image.Text(stars + " ", 1, 1, 1);
+  global.st.sprite = Sprite(global.st.image);
+  global.st.sprite.SetPosition(cx - global.st.image.GetWidth() / 2, Window.GetY() + Window.GetHeight() * 0.82 + 30, 10);
+}
+Plymouth.SetDisplayPasswordFunction(display_password_callback);
+
+fun display_normal_callback() {
+  if (global.pw.sprite) global.pw.sprite.SetOpacity(0);
+  if (global.st.sprite) global.st.sprite.SetOpacity(0);
+}
+Plymouth.SetDisplayNormalFunction(display_normal_callback);
