@@ -1,0 +1,5 @@
+[org/gnome/login-screen]
+logo='/usr/share/pixmaps/dilux-logo.png'
+
+[org/gnome/desktop/interface]
+color-scheme='prefer-dark'

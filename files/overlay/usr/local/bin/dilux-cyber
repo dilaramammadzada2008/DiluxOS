@@ -1,0 +1,70 @@
+#!/bin/bash
+# Dilux OS: quraşdırılmış kiber təhlükəsizlik alətlərinin siyahısı
+C='\033[1;36m'; Y='\033[1;33m'; G='\033[0;32m'; N='\033[0m'
+echo -e "${C}"
+echo "  ____  _ _              ____      _               "
+echo " |  _ \(_) |_   ___  __ / ___|   _| |__   ___ _ __ "
+echo " | | | | | | | | \ \/ /| |  | | | | '_ \ / _ \ '__|"
+echo " | |_| | | | |_| |>  < | |__| |_| | |_) |  __/ |   "
+echo " |____/|_|_|\__,_/_/\_\ \____\__, |_.__/ \___|_|   "
+echo "                             |___/                 "
+echo -e "${N}"
+echo -e "${Y}Diqqət:${N} bu alətləri yalnız öz sistemlərində və ya yazılı icazə aldığın"
+echo "hədəflərdə (bug bounty proqramı, CTF, laboratoriya) istifadə et."
+echo
+while IFS='|' read -r cat tool desc; do
+  [ -z "$cat" ] && continue
+  if command -v "$tool" >/dev/null 2>&1; then
+    if [ "$cat" != "$last" ]; then echo -e "\n${C}== $cat ==${N}"; last="$cat"; fi
+    printf "  ${G}%-14s${N} %s\n" "$tool" "$desc"
+  fi
+done <<'LIST'
+Kəşfiyyat|nmap|Port və servis skaneri
+Kəşfiyyat|masscan|Çox sürətli port skaneri
+Kəşfiyyat|amass|Subdomen kəşfi
+Kəşfiyyat|sublist3r|Subdomen axtarışı
+Kəşfiyyat|dnsrecon|DNS kəşfiyyatı
+Kəşfiyyat|dnsenum|DNS siyahılama
+Kəşfiyyat|whatweb|Veb texnologiyalarını tanıma
+Kəşfiyyat|wafw00f|WAF aşkarlama
+Kəşfiyyat|whois|Domen məlumatı
+Veb|sqlmap|SQL injection testi
+Veb|nikto|Veb server zəiflik skaneri
+Veb|gobuster|Qovluq/fayl/DNS brute-force
+Veb|ffuf|Sürətli veb fuzzer
+Veb|wfuzz|Veb fuzzer
+Veb|dirb|Veb qovluq skaneri
+Veb|sslscan|SSL/TLS yoxlaması
+Veb|testssl.sh|Ətraflı TLS testi
+Parollar|hydra|Onlayn parol testi
+Parollar|medusa|Onlayn parol testi
+Parollar|john|John the Ripper - hash sındırma
+Parollar|hashcat|GPU/CPU hash sındırma
+Parollar|hashid|Hash növünü tanıma
+Parollar|cewl|Saytdan söz siyahısı yaratma
+Parollar|crunch|Söz siyahısı generatoru
+Şəbəkə|wireshark|Paket analizi (GUI)
+Şəbəkə|tshark|Paket analizi (terminal)
+Şəbəkə|tcpdump|Paket tutma
+Şəbəkə|nc|Netcat
+Şəbəkə|socat|Şəbəkə releyi
+Şəbəkə|proxychains4|Trafiki proksidən keçirmə
+Şəbəkə|tor|Tor şəbəkəsi
+Simsiz|aircrack-ng|Wi-Fi təhlükəsizlik testi
+Simsiz|reaver|WPS testi
+Simsiz|macchanger|MAC ünvanını dəyişmə
+Forensika/RE|binwalk|Firmware analizi
+Forensika/RE|foremost|Fayl bərpası
+Forensika/RE|exiftool|Metadata oxuma
+Forensika/RE|steghide|Steqanoqrafiya
+Forensika/RE|radare2|Reverse engineering
+Forensika/RE|gdb|Debugger
+Forensika/RE|strace|Sistem çağırışlarını izləmə
+Forensika/RE|yara|Zərərli proqram qaydaları
+Müdafiə|lynis|Sistem təhlükəsizlik auditi
+Müdafiə|rkhunter|Rootkit axtarışı
+Müdafiə|chkrootkit|Rootkit yoxlaması
+Müdafiə|ufw|Firewall
+LIST
+echo
+echo -e "Hər alət üçün kömək: ${G}<alət> --help${N} və ya ${G}man <alət>${N}"

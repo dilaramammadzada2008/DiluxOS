@@ -1,0 +1,499 @@
+#!/usr/bin/env python3
+"""Dilux AI 1.3 - Dilux OS-un daxili AI köməkçisi.
+
+API açarı və internet varsa Claude (bulud), yoxdursa Ollama (lokal) ilə işləyir.
+AI sistem əmri təklif edə bilər; əmr yalnız istifadəçi təsdiqləyəndən sonra icra olunur.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import urllib.request
+
+VERSION = "1.3"
+LOCAL_URL = "http://127.0.0.1:11434/api/chat"
+LOCAL_MODEL = os.environ.get("DILUX_LOCAL_MODEL", "qwen2.5:1.5b")
+CLOUD_MODEL = os.environ.get("DILUX_CLOUD_MODEL", "claude-haiku-5-5")
+KEY_FILE = os.path.expanduser("~/.config/dilux/api_key")
+CMD_RE = re.compile(r"<cmd>(.*?)</cmd>", re.S)
+DANGER_RE = re.compile(
+    r"(\brm\s+-[a-zA-Z]*[rf][a-zA-Z]*\s+/(\s|$|\*)|\bmkfs|\bdd\s+.*of=/dev/|:\(\)\s*\{"
+    r"|\bshutdown\b|\breboot\b|\bpoweroff\b|chmod\s+-R\s+777\s+/|>\s*/dev/sd)")
+MAX_STEPS = 4
+
+SYSTEM = (
+    "Sən Dilux OS-un daxili AI köməkçisi \"Dilux AI\"-san. Dilux OS Ubuntu əsaslı Linux sistemidir "
+    "(GNOME masaüstü, NetworkManager/nmcli, apt; nmap, wireshark, sqlmap, hydra, john kimi kiber alətlər quraşdırılıb). İstifadəçi hansı dildə yazırsa, o dildə qısa və dəqiq cavab ver.\n"
+    "İstifadəçi sistemdə nəsə etmək istəsə (Wi-Fi, şəbəkə, disk, yaddaş, paket quraşdırmaq, fayllar, proseslər və s.), "
+    "lazım olan bash əmrini <cmd>əmr</cmd> etiketində yaz. Hər cavabda ən çox bir <cmd> olsun. "
+    "Əmr istifadəçi təsdiqləyəndən sonra icra olunacaq və nəticəsi sənə göndəriləcək. "
+    "Root hüququ lazımdırsa əmrin əvvəlinə sudo yaz. Disk formatlamaq, sistem fayllarını silmək kimi "
+    "təhlükəli əmrlər təklif etmə. Kiber alətləri yalnız istifadəçinin öz sistemlərində və ya icazəli hədəflərdə "
+    "(bug bounty, CTF, laboratoriya) istifadə etməyi tövsiyə et."
+)
+
+QUICK_ACTIONS = [
+    ("Wi-Fi aç", "nmcli radio wifi on && nmcli -t -f SSID,SIGNAL dev wifi list | head -n 10"),
+    ("Wi-Fi bağla", "nmcli radio wifi off && echo 'Wi-Fi bağlandı'"),
+    ("Şəbəkə", "nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device status"),
+    ("Disk", "df -h -x tmpfs -x squashfs -x devtmpfs"),
+    ("Yaddaş", "free -h"),
+    ("Sistem", ". /etc/os-release; echo \"$PRETTY_NAME\"; uname -r; uptime -p; nproc"),
+    ("Təmizlə", "sudo apt-get clean && sudo journalctl --vacuum-time=7d && rm -rf ~/.cache/thumbnails/* && echo 'Təmizləndi'"),
+]
+
+
+# ---------------------------------------------------------------- offline intents
+_TR = str.maketrans("əıöüçşğƏİÖÜÇŞĞ", "eioucsgeioucsg")
+PKG_STOP = {"qurasdir", "qur", "yukle", "install", "et", "ele", "zehmet", "olmasa", "proqram",
+            "paket", "paketi", "programi", "proqrami", "mene", "bir", "please", "the", "app", "ucun",
+            "ve", "and", "ile", "hem", "de", "da"}
+
+
+def _norm(text):
+    return re.sub(r"[^a-z0-9.+\- ]", " ", text.translate(_TR).lower())
+
+
+def local_intent(text):
+    """Lokal model zəif olduğu üçün tez-tez istənən işləri açar sözlərlə tanıyır.
+
+    (cavab_mətni, əmr) və ya None qaytarır.
+    """
+    t = _norm(text)
+    w = set(t.split())
+
+    def has(*keys):
+        return any(k in t for k in keys)
+
+    if has("wifi", "wi-fi", "wi fi", "simsiz"):
+        if has("bagla", "sondur", "off", "kesi", "dayandir"):
+            return "Wi-Fi-ı bağlayıram.", "nmcli radio wifi off && echo 'Wi-Fi bağlandı'"
+        if has("ac", "yandir", " on", "qos", "aktiv"):
+            return "Wi-Fi-ı açıram və yaxındakı şəbəkələri göstərirəm.", \
+                "nmcli radio wifi on && sleep 2 && nmcli -t -f SSID,SIGNAL,SECURITY dev wifi list | head -n 15"
+        return "Wi-Fi vəziyyətini yoxlayıram.", "nmcli radio wifi; nmcli -t -f SSID,SIGNAL dev wifi list | head -n 10"
+    if w & {"qurasdir", "install", "yukle"} and not has("yenile", "update"):
+        pkgs = [x for x in t.split() if x not in PKG_STOP and not x.startswith(("proqram", "program", "paket", "tetbiq"))
+                and re.fullmatch(r"[a-z0-9][a-z0-9.+\-]{1,40}", x)]
+        if pkgs:
+            p = " ".join(pkgs[:3])
+            return f"{p} paketini quraşdırıram.", f"sudo apt-get update && sudo apt-get install -y {p}"
+    if has("yenile", "update", "upgrade", "yenilenme"):
+        return "Sistemi yeniləyirəm.", "sudo apt-get update && sudo apt-get upgrade -y"
+    if has("temizle", "temizlik", "clean"):
+        return "Lazımsız faylları təmizləyirəm.", QUICK_ACTIONS[6][1]
+    if has("disk", "bos yer", "yaddas karti", "storage"):
+        return "Diskdəki boş yeri yoxlayıram.", QUICK_ACTIONS[3][1]
+    if has("ram", "yaddas", "memory"):
+        return "Yaddaş (RAM) istifadəsini göstərirəm.", QUICK_ACTIONS[4][1]
+    if has("sebeke", "internet", "network", " ip"):
+        return "Şəbəkə vəziyyətini yoxlayıram.", \
+            "nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device status; ip -br address"
+    if has("cpu", "prosessor", "yavas", "proses", "top"):
+        return "Ən çox resurs işlədən prosesləri göstərirəm.", "top -bn1 | head -n 17"
+    if has("sistem haqqinda", "versiya", "sistem melumat", "hansi sistem"):
+        return "Sistem məlumatını göstərirəm.", QUICK_ACTIONS[5][1]
+    return None
+
+
+# ---------------------------------------------------------------- AI backends
+def api_key():
+    k = os.environ.get("ANTHROPIC_API_KEY")
+    if k:
+        return k.strip()
+    try:
+        with open(KEY_FILE) as f:
+            return f.read().strip() or None
+    except OSError:
+        return None
+
+
+def save_api_key(key):
+    os.makedirs(os.path.dirname(KEY_FILE), exist_ok=True)
+    with open(KEY_FILE, "w") as f:
+        f.write(key.strip() + "\n")
+    os.chmod(KEY_FILE, 0o600)
+
+
+def post(url, data, headers, timeout):
+    req = urllib.request.Request(url, json.dumps(data).encode(), headers)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read())
+
+
+def ask_cloud(history, key):
+    data = {"model": CLOUD_MODEL, "max_tokens": 1500, "system": SYSTEM, "messages": history}
+    h = {"content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01"}
+    r = post("https://api.anthropic.com/v1/messages", data, h, 90)
+    return "".join(b.get("text", "") for b in r["content"] if b.get("type") == "text")
+
+
+def ask_local(history):
+    msgs = [{"role": "system", "content": SYSTEM}] + history
+    data = {"model": LOCAL_MODEL, "stream": False, "messages": msgs}
+    r = post(LOCAL_URL, data, {"content-type": "application/json"}, 300)
+    return r["message"]["content"]
+
+
+def ask(history):
+    key = api_key()
+    if key:
+        try:
+            return ask_cloud(history, key), "bulud"
+        except Exception:
+            pass
+    return ask_local(history), "lokal"
+
+
+def mode_text():
+    return "Rejim: Claude (bulud) + lokal ehtiyat" if api_key() else f"Rejim: lokal ({LOCAL_MODEL})"
+
+
+# ---------------------------------------------------------------- commands
+def is_dangerous(cmd):
+    return bool(DANGER_RE.search(cmd))
+
+
+def needs_sudo(cmd):
+    return re.search(r"(^|[;&|]\s*)sudo\b", cmd) is not None
+
+
+def sudo_without_password():
+    try:
+        return subprocess.run(["sudo", "-n", "true"], capture_output=True, timeout=10).returncode == 0
+    except Exception:
+        return False
+
+
+def run_command(cmd, gui=True):
+    """Əmri icra edir və nəticəni mətn kimi qaytarır."""
+    if needs_sudo(cmd) and not sudo_without_password():
+        if gui:
+            subprocess.Popen(["gnome-terminal", "--title", "Dilux AI - əmr", "--", "bash", "-c",
+                              cmd + "; echo; read -rp 'Bağlamaq üçün Enter bas...'"])
+            return "(Əmr parol tələb etdiyi üçün ayrıca terminal pəncərəsində açıldı.)"
+        rc = subprocess.run(["bash", "-c", cmd]).returncode
+        return f"(Əmr terminalda icra olundu, çıxış kodu {rc}.)"
+    try:
+        p = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        return "(Əmr 120 saniyədə bitmədi və dayandırıldı.)"
+    out = (p.stdout + p.stderr).strip() or "(çıxış yoxdur)"
+    if len(out) > 3000:
+        out = "...\n" + out[-3000:]
+    return f"(çıxış kodu {p.returncode})\n{out}"
+
+
+def split_reply(text):
+    """Cavabı mətn və əmr hissəsinə ayırır."""
+    m = CMD_RE.search(text)
+    if not m:
+        return text.strip(), None
+    clean = CMD_RE.sub("", text).strip()
+    return clean, m.group(1).strip() or None
+
+
+def converse(history, confirm, show_ai, show_cmd_result):
+    """Bir istifadəçi mesajına cavab dövrü: AI əmr təklif edirsə, təsdiqlə icra edir."""
+    intent = None if api_key() else local_intent(history[-1]["content"])
+    if intent:
+        text, cmd = intent
+        history.append({"role": "assistant", "content": f"{text} <cmd>{cmd}</cmd>"})
+        show_ai(text, cmd, "lokal")
+        if not confirm(cmd):
+            show_cmd_result(cmd, None)
+            history.append({"role": "user", "content": f"Mən bu əmri icra etməməyi seçdim: {cmd}"})
+            history.append({"role": "assistant", "content": "Yaxşı, əmri icra etmədim."})
+            return
+        result = run_command(cmd, gui=confirm.__dict__.get("gui", True))
+        show_cmd_result(cmd, result)
+        history.append({"role": "user", "content": f"Əmr icra olundu: {cmd}\nNəticə:\n{result}"})
+        history.append({"role": "assistant", "content": "Əmrin nəticəsi yuxarıda göstərildi."})
+        return
+    for _ in range(MAX_STEPS):
+        reply, src = ask(history)
+        history.append({"role": "assistant", "content": reply})
+        text, cmd = split_reply(reply)
+        show_ai(text, cmd, src)
+        if not cmd:
+            return
+        if not confirm(cmd):
+            show_cmd_result(cmd, None)
+            history.append({"role": "user", "content": f"Mən bu əmri icra etməməyi seçdim: {cmd}"})
+            history.append({"role": "assistant", "content": "Yaxşı, əmri icra etmədim."})
+            return
+        result = run_command(cmd, gui=confirm.__dict__.get("gui", True))
+        show_cmd_result(cmd, result)
+        history.append({"role": "user", "content":
+                        f"Əmr icra olundu: {cmd}\nNəticə:\n{result}\n"
+                        "Nəticəni mənə qısa izah et. Lazımdırsa növbəti əmri təklif et."})
+
+
+# ---------------------------------------------------------------- CLI
+def cli_handlers():
+    def confirm(cmd):
+        warn = "  [!] DİQQƏT: bu əmr təhlükəli ola bilər." if is_dangerous(cmd) else ""
+        print(f"\n  $ {cmd}{warn}")
+        try:
+            return input("  İcra edim? [b/x]: ").strip().lower() in ("b", "bəli", "y", "yes", "he", "hə")
+        except EOFError:
+            return False
+    confirm.gui = False
+
+    def show_ai(text, cmd, src):
+        if text:
+            print(f"dilux-ai ({src})> {text}")
+
+    def show_result(cmd, result):
+        print("  (icra olunmadı)" if result is None else "  " + result.replace("\n", "\n  "))
+
+    return confirm, show_ai, show_result
+
+
+def one_shot(question):
+    """Terminaldakı ?? əmri üçün: bir sual, bir cavab."""
+    history = [{"role": "user", "content": question}]
+    try:
+        converse(history, *cli_handlers())
+    except Exception as e:
+        print(f"[xəta] {e}")
+        return 1
+    return 0
+
+
+def explain_last(cmd, rc):
+    if not cmd.strip():
+        print("Son əmr tapılmadı. İstifadə: ?? <sual>  və ya xətadan sonra sadəcə ??")
+        return 1
+    if rc == "0":
+        q = f"Bu əmr uğurla bitdi: `{cmd}`. Onun nə etdiyini qısa izah et."
+    else:
+        q = (f"Bu əmr xəta ilə bitdi (çıxış kodu {rc}): `{cmd}`. "
+             "Ən ehtimal olunan səbəbi qısa izah et və düzəltmək üçün bir əmr təklif et.")
+    return one_shot(q)
+
+
+def cli():
+    history = []
+    print(f"Dilux AI {VERSION} - {mode_text()}")
+    print("Çıxmaq üçün: exit")
+    confirm, show_ai, show_result = cli_handlers()
+    while True:
+        try:
+            q = input("\nsən> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            break
+        if q in ("exit", "quit", "çıx"):
+            break
+        if not q:
+            continue
+        history.append({"role": "user", "content": q})
+        try:
+            converse(history, confirm, show_ai, show_result)
+        except Exception as e:
+            print(f"[xəta] {e}")
+            while history and history[-1]["role"] == "user":
+                history.pop()
+
+
+# ---------------------------------------------------------------- GUI
+def gui():
+    import tkinter as tk
+    from tkinter import messagebox, scrolledtext, simpledialog
+
+    BG, PANEL, FG, MUTED = "#14152b", "#1d1f3a", "#e8e8f0", "#8a8fb0"
+    ACCENT, CYAN, GOLD = "#7c5cff", "#3fd0ff", "#ffd479"
+
+    history = []
+    root = tk.Tk()
+    root.title("Dilux AI")
+    root.geometry("860x640")
+    root.minsize(640, 460)
+    root.configure(bg=BG)
+    try:
+        root.iconphoto(True, tk.PhotoImage(file="/usr/share/pixmaps/dilux-ai.png"))
+    except Exception:
+        pass
+
+    # header
+    head = tk.Frame(root, bg=PANEL)
+    head.pack(fill="x")
+    try:
+        logo_img = tk.PhotoImage(file="/usr/share/pixmaps/dilux-ai-48.png")
+        tk.Label(head, image=logo_img, bg=PANEL).pack(side="left", padx=(12, 6), pady=8)
+        root._logo = logo_img
+    except Exception:
+        pass
+    tk.Label(head, text="Dilux AI", fg=FG, bg=PANEL, font=("DejaVu Sans", 16, "bold")).pack(side="left")
+    mode = tk.Label(head, text=mode_text(), fg=MUTED, bg=PANEL, font=("DejaVu Sans", 9))
+    mode.pack(side="left", padx=12)
+
+    def set_key():
+        k = simpledialog.askstring("Claude API açarı",
+                                   "Anthropic API açarını daxil et (boş qoysan silinir):",
+                                   parent=root, show="*")
+        if k is None:
+            return
+        if k.strip():
+            save_api_key(k)
+        elif os.path.exists(KEY_FILE):
+            os.remove(KEY_FILE)
+        mode.configure(text=mode_text())
+
+    tk.Button(head, text="API açarı", command=set_key, bg=ACCENT, fg="white", relief="flat",
+              activebackground=CYAN, padx=10).pack(side="right", padx=12)
+
+    # quick actions
+    qa = tk.Frame(root, bg=BG)
+    qa.pack(fill="x", padx=10, pady=(8, 0))
+
+    # chat area
+    out = scrolledtext.ScrolledText(root, wrap="word", state="disabled", bg=BG, fg=FG,
+                                    insertbackground=FG, relief="flat", borderwidth=0,
+                                    font=("DejaVu Sans", 11), padx=10, pady=8)
+    out.pack(fill="both", expand=True, padx=10, pady=8)
+    out.tag_configure("me", foreground=CYAN, font=("DejaVu Sans", 11, "bold"))
+    out.tag_configure("ai", foreground=ACCENT, font=("DejaVu Sans", 11, "bold"))
+    out.tag_configure("cmd", foreground=GOLD, font=("DejaVu Sans Mono", 10))
+    out.tag_configure("res", foreground=MUTED, font=("DejaVu Sans Mono", 9))
+    out.tag_configure("err", foreground="#ff6b81")
+
+    def write(parts):
+        out.configure(state="normal")
+        for text, tag in parts:
+            out.insert("end", text, tag)
+        out.insert("end", "\n\n")
+        out.configure(state="disabled")
+        out.see("end")
+
+    # input bar
+    bar = tk.Frame(root, bg=PANEL)
+    bar.pack(fill="x", padx=10, pady=(0, 6))
+    entry = tk.Entry(bar, font=("DejaVu Sans", 12), bg=PANEL, fg=FG, insertbackground=FG,
+                     relief="flat")
+    entry.pack(side="left", fill="x", expand=True, padx=10, ipady=8)
+    status = tk.Label(root, text="Hazır", anchor="w", bg=BG, fg=MUTED, font=("DejaVu Sans", 9))
+    status.pack(fill="x", padx=12, pady=(0, 8))
+
+    busy = {"v": False}
+
+    def ui_call(fn, *args):
+        """İşçi thread-dən GUI funksiyasını çağırıb nəticəni gözləyir."""
+        box, ev = {}, threading.Event()
+
+        def run():
+            try:
+                box["v"] = fn(*args)
+            finally:
+                ev.set()
+        root.after(0, run)
+        ev.wait()
+        return box.get("v")
+
+    def confirm(cmd):
+        def ask_user():
+            msg = f"Dilux AI bu əmri icra etmək istəyir:\n\n{cmd}\n\nİcra edim?"
+            if is_dangerous(cmd):
+                return messagebox.askyesno("DİQQƏT - təhlükəli əmr",
+                                           "Bu əmr sistemə zərər verə bilər!\n\n" + msg,
+                                           icon="warning", parent=root)
+            return messagebox.askyesno("Əmri təsdiqlə", msg, parent=root)
+        return ui_call(ask_user)
+    confirm.gui = True
+
+    def show_ai(text, cmd, src):
+        parts = [(f"Dilux AI ({src}): ", "ai"), (text or "", None)]
+        if cmd:
+            parts.append((f"\n$ {cmd}", "cmd"))
+        root.after(0, write, parts)
+
+    def show_result(cmd, result):
+        if result is None:
+            root.after(0, write, [("Əmr icra olunmadı.", "res")])
+        else:
+            root.after(0, write, [(result, "res")])
+
+    def set_busy(v, text):
+        busy["v"] = v
+        state = "disabled" if v else "normal"
+        entry.configure(state=state)
+        send_btn.configure(state=state)
+        for b in qa.winfo_children():
+            b.configure(state=state)
+        status.configure(text=text)
+        if not v:
+            entry.focus()
+
+    def worker(job):
+        try:
+            job()
+            root.after(0, set_busy, False, "Hazır")
+        except Exception as e:
+            root.after(0, write, [(f"[xəta] {e}", "err")])
+            root.after(0, set_busy, False, "Xəta")
+
+    def send(event=None):
+        if busy["v"]:
+            return
+        q = entry.get().strip()
+        if not q:
+            return
+        entry.delete(0, "end")
+        write([("Sən: ", "me"), (q, None)])
+        history.append({"role": "user", "content": q})
+        set_busy(True, "Düşünür...")
+
+        def job():
+            try:
+                converse(history, confirm, show_ai, show_result)
+            except Exception:
+                while history and history[-1]["role"] == "user":
+                    history.pop()
+                raise
+        threading.Thread(target=worker, args=(job,), daemon=True).start()
+
+    def quick(label, cmd):
+        if busy["v"]:
+            return
+        write([("Sən: ", "me"), (label, None), (f"\n$ {cmd}", "cmd")])
+        set_busy(True, "İcra olunur...")
+
+        def job():
+            result = run_command(cmd, gui=True)
+            root.after(0, write, [(result, "res")])
+        threading.Thread(target=worker, args=(job,), daemon=True).start()
+
+    for label, cmd in QUICK_ACTIONS:
+        tk.Button(qa, text=label, command=lambda l=label, c=cmd: quick(l, c), bg=PANEL, fg=FG,
+                  relief="flat", activebackground=ACCENT, activeforeground="white",
+                  padx=10, pady=4).pack(side="left", padx=(0, 6))
+
+    send_btn = tk.Button(bar, text="Göndər", command=send, bg=ACCENT, fg="white", relief="flat",
+                         activebackground=CYAN, padx=14)
+    send_btn.pack(side="right", padx=6, pady=6)
+    entry.bind("<Return>", send)
+    entry.focus()
+
+    write([("Dilux AI: ", "ai"),
+           ("Salam! Mən Dilux AI-yam. Suallarına cavab verirəm və istəsən sistemdə iş görürəm: "
+            "məsələn \"Wi-Fi-ı aç\", \"diskdə nə qədər yer var?\", \"VLC quraşdır\". "
+            "Hər əmri icra etməzdən əvvəl səndən icazə soruşacağam.\n"
+            "Claude ilə daha ağıllı cavablar üçün yuxarıdakı \"API açarı\" düyməsini bas.", None)])
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    if "--version" in args:
+        print(f"Dilux AI {VERSION}")
+    elif args[:1] == ["--ask"]:
+        sys.exit(one_shot(" ".join(args[1:])))
+    elif args[:1] == ["--explain"]:
+        sys.exit(explain_last(args[1] if len(args) > 1 else "", args[2] if len(args) > 2 else "1"))
+    elif "--cli" in args or not os.environ.get("DISPLAY"):
+        cli()
+    else:
+        gui()

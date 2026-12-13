@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Dilux Kiber Mərkəz
+Comment=Quraşdırılmış kiber təhlükəsizlik alətlərinin siyahısı
+Exec=gnome-terminal --title="Dilux Kiber Mərkəz" -- bash -c "dilux-cyber; exec bash"
+Icon=security-high
+Terminal=false
+Type=Application
+Categories=X-Dilux-Cyber;
