@@ -1,8 +1,0 @@
-[Plymouth Theme]
-Name=Dilux
-Description=Dilux OS açılış animasiyası
-ModuleName=script
-
-[script]
-ImageDir=/usr/share/plymouth/themes/dilux
-ScriptFile=/usr/share/plymouth/themes/dilux/dilux.script

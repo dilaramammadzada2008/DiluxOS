@@ -1,9 +1,0 @@
-[Desktop Entry]
-Name=Dilux AI
-Comment=Dilux OS AI köməkçisi
-Exec=dilux-ai
-Icon=/usr/share/pixmaps/dilux-ai.png
-Terminal=false
-Type=Application
-Categories=Utility;System;
-Keywords=AI;assistant;chat;

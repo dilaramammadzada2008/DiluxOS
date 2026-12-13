@@ -1,4 +1,0 @@
-# Dilux OS: bütün şəbəkə kartlarını NetworkManager idarə edir
-network:
-  version: 2
-  renderer: NetworkManager
